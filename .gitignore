@@ -2,6 +2,7 @@
 __pycache__/
 *.pyc
 vectorstore/
-data/sessions.json
+data/knowledge.pdf
 data/products.xlsx
 data/sessions.json
+venv/
