@@ -1,0 +1,13 @@
+fastapi
+uvicorn[standard]
+python-multipart
+python-dotenv
+pandas
+openpyxl
+pypdf
+openai
+langchain
+langchain-community
+langchain-openai
+faiss-cpu
+email-validator

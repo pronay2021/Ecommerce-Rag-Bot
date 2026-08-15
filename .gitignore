@@ -1,0 +1,7 @@
+.env
+__pycache__/
+*.pyc
+vectorstore/
+data/sessions.json
+data/products.xlsx
+data/sessions.json
