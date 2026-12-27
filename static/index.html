@@ -4,6 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/9.1.2/marked.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js"></script>
 <title>Store Assistant</title>
 <style>
   :root {
@@ -117,11 +118,6 @@
     border-bottom-left-radius: 3px;
   }
   .msg.typing { color: var(--muted); font-style: italic; }
-  .msg { max-width: 80%; padding: 10px 14px; border-radius: 12px; font-size: 0.92rem; line-height: 1.4; }
-.msg.user { align-self: flex-end; background: var(--accent); color: white; border-bottom-right-radius: 3px; }
-.msg.bot { align-self: flex-start; background: var(--accent-soft); color: var(--ink); border-bottom-left-radius: 3px; }
-.msg.typing { color: var(--muted); font-style: italic; }
-
 .msg.bot ul, .msg.bot ol { margin: 4px 0; padding-left: 20px; }
 .msg.bot p { margin: 0 0 6px; }
 .msg.bot p:last-child { margin-bottom: 0; }
@@ -207,7 +203,7 @@ function addMessage(role, text) {
   el.className = 'msg ' + role;
 
   if (role.includes('bot')) {
-    el.innerHTML = marked.parse(text);   // render markdown -> HTML
+    el.innerHTML = DOMPurify.sanitize(marked.parse(text));   // markdown -> safe HTML
   } else {
     el.textContent = text;               // user messages stay plain text
   }

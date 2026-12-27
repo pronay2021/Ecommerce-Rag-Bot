@@ -1,71 +1,60 @@
-import json
+import sqlite3
 import uuid
+from contextlib import closing
 from datetime import datetime, timezone
-from threading import Lock
 
-from app.config import SESSIONS_FILE, MAX_HISTORY_MESSAGES
-
-
-_file_lock = Lock()
+from app.config import SESSIONS_DB, MAX_HISTORY_MESSAGES
 
 
-def _load_all_sessions() -> dict:
-    if not SESSIONS_FILE.exists():
-        return {}
-    with open(SESSIONS_FILE, "r", encoding="utf-8") as f:
-        try:
-            return json.load(f)
-        except json.JSONDecodeError:
-            return {}
+def _connect() -> sqlite3.Connection:
+    """Opens the database and creates the tables on first use."""
+    conn = sqlite3.connect(SESSIONS_DB)
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS sessions ("
+        "session_id TEXT PRIMARY KEY, email TEXT NOT NULL, created_at TEXT NOT NULL)"
+    )
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS messages ("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL REFERENCES sessions, "
+        "role TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL)"
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id)")
+    return conn
 
 
-def _save_all_sessions(sessions: dict) -> None:
-    SESSIONS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    with open(SESSIONS_FILE, "w", encoding="utf-8") as f:
-        json.dump(sessions, f, indent=2)
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
 
 
 def create_session(email: str) -> str:
     """Creates a new session for the given email and returns its session_id."""
     session_id = str(uuid.uuid4())
-
-    with _file_lock:
-        sessions = _load_all_sessions()
-        sessions[session_id] = {
-            "email": email,
-            "created_at": datetime.now(timezone.utc).isoformat(),
-            "messages": [],
-        }
-        _save_all_sessions(sessions)
-
+    # closing() closes the connection; the inner `conn` commits, or rolls back on error.
+    with closing(_connect()) as conn, conn:
+        conn.execute("INSERT INTO sessions VALUES (?, ?, ?)", (session_id, email, _now()))
     return session_id
 
 
-def get_session(session_id: str) -> dict | None:
-    sessions = _load_all_sessions()
-    return sessions.get(session_id)
+def session_exists(session_id: str) -> bool:
+    with closing(_connect()) as conn:
+        row = conn.execute("SELECT 1 FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
+    return row is not None
 
 
 def append_message(session_id: str, role: str, content: str) -> None:
     """Adds a single message (role: 'user' or 'assistant') to the session history."""
-    with _file_lock:
-        sessions = _load_all_sessions()
-        if session_id not in sessions:
-            raise ValueError(f"Unknown session_id: {session_id}")
-
-        sessions[session_id]["messages"].append({
-            "role": role,
-            "content": content,
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-        })
-        _save_all_sessions(sessions)
+    with closing(_connect()) as conn, conn:
+        conn.execute(
+            "INSERT INTO messages (session_id, role, content, created_at) VALUES (?, ?, ?, ?)",
+            (session_id, role, content, _now()),
+        )
 
 
 def get_history(session_id: str, limit: int = MAX_HISTORY_MESSAGES) -> list[dict]:
-
-    session = get_session(session_id)
-    if not session:
-        return []
-
-    messages = session["messages"][-limit:]
-    return [{"role": m["role"], "content": m["content"]} for m in messages]
+    """Returns the last `limit` messages, oldest first."""
+    with closing(_connect()) as conn:
+        rows = conn.execute(
+            "SELECT role, content FROM messages WHERE session_id = ? ORDER BY id DESC LIMIT ?",
+            (session_id, limit),
+        ).fetchall()
+    return [{"role": role, "content": content} for role, content in reversed(rows)]

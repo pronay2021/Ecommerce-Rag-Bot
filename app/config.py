@@ -1,4 +1,3 @@
-
 import os
 from pathlib import Path
 from dotenv import load_dotenv
@@ -16,7 +15,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = BASE_DIR / "data"
 PRODUCTS_FILE = DATA_DIR / "products.xlsx"
 KNOWLEDGE_PDF = DATA_DIR / "knowledge.pdf"
-SESSIONS_FILE = DATA_DIR / "sessions.json"
+SESSIONS_DB = DATA_DIR / "sessions.db"
 
 VECTORSTORE_DIR = BASE_DIR / "vectorstore" / "faiss_index"
 
@@ -25,5 +24,9 @@ CHUNK_SIZE = 500
 CHUNK_OVERLAP = 80
 TOP_K_RESULTS = 3
 
+# --- Product search ---
+MAX_PRODUCT_RESULTS = 5
+
 # --- Conversation settings ---
-MAX_HISTORY_MESSAGES = 12 
+MAX_HISTORY_MESSAGES = 12
+MAX_TOOL_ROUNDS = 4

@@ -1,10 +1,11 @@
 import json
 from openai import OpenAI
 
-from app.config import CHAT_MODEL, OPENAI_API_KEY
+from app.config import CHAT_MODEL, MAX_TOOL_ROUNDS, OPENAI_API_KEY
+from app.prompts import SYSTEM_PROMPT
 from app.retrieval import ProductRetriever, FAQRetriever
 
-client = OpenAI(api_key=OPENAI_API_KEY)
+client = OpenAI(api_key=OPENAI_API_KEY, timeout=30, max_retries=2)
 
 product_retriever = ProductRetriever()
 faq_retriever = FAQRetriever()
@@ -26,17 +27,26 @@ TOOLS = [
                 "properties": {
                     "keyword": {
                         "type": "string",
-                        "description": "Free-text keyword to match against product name or description.",
+                        "description": (
+                            "Words to match against product name or description, e.g. 'running'. "
+                            "Don't repeat the brand, color or category here."
+                        ),
                     },
-                    "category": {"type": "string", "description": "Product category, e.g. Shoes, Clothing."},
+                    # The allowed values come from the catalog, so the model can't invent a category.
+                    "category": {"type": "string", "enum": product_retriever.values("category")},
                     "brand": {"type": "string", "description": "Brand name, e.g. Nike, Adidas."},
                     "color": {"type": "string", "description": "Product color."},
-                    "size": {"type": "string", "description": "Product size, e.g. S, M, L, XL."},
-                    "min_price": {"type": "number", "description": "Minimum price filter."},
-                    "max_price": {"type": "number", "description": "Maximum price filter."},
+                    "size": {"type": "string", "description": "Product size, e.g. S, M, L, XL, 42."},
+                    "min_price": {"type": "number", "description": "Minimum price in BDT."},
+                    "max_price": {"type": "number", "description": "Maximum price in BDT."},
                     "in_stock_only": {
                         "type": "boolean",
                         "description": "If true, only return products currently in stock.",
+                    },
+                    "sort_by": {
+                        "type": "string",
+                        "enum": ["price_asc", "price_desc"],
+                        "description": "Use price_asc for cheapest, price_desc for most expensive.",
                     },
                 },
                 "required": [],
@@ -65,25 +75,6 @@ TOOLS = [
     },
 ]
 
-SYSTEM_PROMPT = """You are a helpful customer support assistant for an online store.
-
-You have access to two tools:
-- search_products: use this for anything about specific products — price, availability,
-  color, size, brand, category, or recommendations.
-- search_faq: use this for anything about the store itself — shipping, returns, payment
-  methods, warranty, store hours, or contact information.
-
-Rules:
-- A single customer message may need one tool, both tools, or no tool at all
-  (e.g. greetings or thank-yous). Call whichever tools are actually needed.
-- Never make up product details or policy details. Only answer using information
-  returned by the tools.
-- If a tool returns no results, say so honestly instead of guessing.
-- Keep answers short and conversational, like a chat message, not a formatted document.
-  Avoid deep nested bullet points; prefer plain sentences, and only use light formatting
-  (a short bullet list or bold on key words) when it genuinely helps readability.
-"""
-
 TOOL_EXECUTORS = {
     "search_products": lambda args: product_retriever.search(**args),
     "search_faq": lambda args: faq_retriever.search(args["query"]),
@@ -93,16 +84,16 @@ TOOL_EXECUTORS = {
 def _run_tool_call(tool_call) -> dict:
     """Executes a single tool call requested by the model and returns its result."""
     name = tool_call.function.name
-    args = json.loads(tool_call.function.arguments)
 
     executor = TOOL_EXECUTORS.get(name)
     if not executor:
         return {"error": f"Unknown tool: {name}"}
 
     try:
-        result = executor(args)
-        return {"result": result}
+        args = json.loads(tool_call.function.arguments)
+        return {"result": executor(args)}
     except Exception as exc:
+        # The error goes back to the model so it can correct its arguments.
         return {"error": str(exc)}
 
 
@@ -119,32 +110,28 @@ def get_chat_response(history: list[dict], user_message: str) -> str:
     messages.extend(history)
     messages.append({"role": "user", "content": user_message})
 
-    # First call: letting the model decide which tools if any, it needs.
-    response = client.chat.completions.create(
-        model=CHAT_MODEL,
-        messages=messages,
-        tools=TOOLS,
-    )
-    reply = response.choices[0].message
+    # The model can call tools, look at the results, and call tools again.
+    # In the last round tools are switched off, so it always ends with an answer.
+    for round_number in range(MAX_TOOL_ROUNDS + 1):
+        is_last_round = round_number == MAX_TOOL_ROUNDS
+        response = client.chat.completions.create(
+            model=CHAT_MODEL,
+            messages=messages,
+            tools=TOOLS,
+            tool_choice="none" if is_last_round else "auto",
+            temperature=0,
+        )
 
-    
-    if not reply.tool_calls:
-        return reply.content
+        reply = response.choices[0].message
+        if not reply.tool_calls:
+            break
 
-    
-    messages.append(reply)
+        messages.append(reply)
+        for tool_call in reply.tool_calls:
+            messages.append({
+                "role": "tool",
+                "tool_call_id": tool_call.id,
+                "content": json.dumps(_run_tool_call(tool_call)),
+            })
 
-    for tool_call in reply.tool_calls:
-        tool_result = _run_tool_call(tool_call)
-        messages.append({
-            "role": "tool",
-            "tool_call_id": tool_call.id,
-            "content": json.dumps(tool_result),
-        })
-
-    # Second call.
-    final_response = client.chat.completions.create(
-        model=CHAT_MODEL,
-        messages=messages,
-    )
-    return final_response.choices[0].message.content
+    return reply.content or "Sorry, I couldn't find an answer to that."
